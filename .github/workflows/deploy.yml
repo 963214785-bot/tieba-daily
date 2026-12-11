@@ -1,6 +1,9 @@
 name: deploy
 
 # 只在这些文件变了才部署 —— 改 README 不用重建容器
+#
+# 注意：空提交不会触发。paths 没匹配到文件，GitHub 直接跳过整个 workflow。
+# 想手动跑一次用 workflow_dispatch（网页上点 Run workflow）。
 on:
   push:
     branches: [main]
@@ -8,6 +11,7 @@ on:
       - "*.py"
       - "Dockerfile"
       - "docker-compose.yml"
+      - ".github/workflows/deploy.yml"   # 改 CI 自己也重部署一次，验证得通
   workflow_dispatch:      # 也能在网页上手动点
 
 jobs:
