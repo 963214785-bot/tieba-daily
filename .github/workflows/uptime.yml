@@ -1,0 +1,143 @@
+name: uptime
+
+# 站在外面盯着它。
+#
+# 为什么不用 uptime-kuma：那是个 Docker 容器，200-300MB 内存，
+# 而宿主机只有 1.7G，还要跑日报。GitHub Actions 零内存、免费、
+# 而且它是「外部」的 —— 服务器整台挂了它照样能发现。
+#
+# 告警用 issue 当告警箱：挂了开一个，好了自动关。
+# 好处：不重复开（天然去重）、有历史、GitHub 会发邮件。
+#
+# 注意：仓库 60 天没有任何活动（commit/issue 等），GitHub 会自动停用 schedule。
+# 到时候点一下 Actions 页面的 "Enable workflow" 就恢复。
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"     # 每 30 分钟。GitHub 的 cron 用 UTC，但 */30 无所谓时区
+  push:
+    paths:
+      - ".github/workflows/uptime.yml"   # 改这个文件立刻验一次（schedule 不会因推送触发）
+  workflow_dispatch:            # 手动跑一次
+
+permissions:
+  issues: write                # 需要开/关 issue
+
+env:
+  SITE: https://123.56.145.225/daily
+  # 数据超过这个小时数就算异常。日报每天跑一次，留足余量。
+  STALE_HOURS: 30
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 探活
+        id: probe
+        env:
+          # 可选：配了 SERVERCHAN_KEY 就额外推一次微信，没配就只走 issue
+          SCT: ${{ secrets.SERVERCHAN_KEY }}
+        run: |
+          set +e
+          fail() {
+            echo "FAIL_REASON=$1" >> "$GITHUB_OUTPUT"
+            echo "status=fail" >> "$GITHUB_OUTPUT"
+            echo "::error::$1"
+            exit 0
+          }
+
+          echo "===== 1. 网页通不通（nginx + 静态文件）====="
+          code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 "$SITE/")
+          echo "  HTTP $code"
+          [ "$code" = "200" ] || fail "网页打不开（HTTP $code）"
+
+          echo "===== 2. 健康页在不在 ====="
+          health=$(curl -sk --max-time 20 "$SITE/health.json")
+          if [ -z "$health" ]; then
+            fail "健康页读不到（nginx 活着但文件没了？）"
+          fi
+          echo "  拿到了 $(echo "$health" | wc -c) 字节"
+
+          echo "===== 3. 数据新不新 ====="
+          last=$(echo "$health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("last_success",""))' 2>/dev/null)
+          if [ -z "$last" ]; then
+            fail "健康页里没有 last_success —— 从没成功过？"
+          fi
+          echo "  最后成功: $last"
+
+          now=$(date +%s)
+          then_=$(date -d "$last" +%s 2>/dev/null)
+          if [ -z "$then_" ]; then
+            fail "last_success 时间格式看不懂: $last"
+          fi
+          age=$(( (now - then_) / 3600 ))
+          echo "  距今 $age 小时（阈值 ${STALE_HOURS}）"
+
+          if [ "$age" -gt "$STALE_HOURS" ]; then
+            fail "数据过期：最后成功是 ${age} 小时前（$last）"
+          fi
+
+          echo "status=ok" >> "$GITHUB_OUTPUT"
+          echo "  === 全部正常 ==="
+
+      - name: 失败时告警
+        if: steps.probe.outputs.status == 'fail'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REASON: ${{ steps.probe.outputs.FAIL_REASON }}
+          SCT: ${{ secrets.SERVERCHAN_KEY }}
+        run: |
+          set +e
+          # GitHub 不会自动创建 label，先确保它在（--force 已存在也不报错）
+          gh label create alert --repo "$GITHUB_REPOSITORY" \
+            --color "B60205" --description "运行异常告警" --force > /dev/null 2>&1
+
+          # 已经有开着的告警 issue 就不再开新的（去重）
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" \
+                       --label alert --state open --limit 1 --json number --jq '.[0].number')
+
+          if [ -n "$existing" ]; then
+            echo "已经有开着的问题 issue #$existing，只追加一条评论"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+              --body "又一次失败（$(date -u '+%Y-%m-%d %H:%M UTC')）：$REASON"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "🔴 贴吧日报异常：$REASON" \
+              --label alert \
+              --body "$(cat <<EOF
+          **检测时间**：$(date -u '+%Y-%m-%d %H:%M UTC')
+          **失败原因**：$REASON
+
+          **排查顺序**：
+          1. \`curl -sk $SITE/\` —— 网页本身能不能开
+          2. \`ssh root@123.56.145.225 'docker ps'\` —— 容器在不在
+          3. \`docker compose logs --tail 50\` —— 容器日志
+          4. \`docker compose exec -T tieba-daily python db.py stats\` —— 数据到哪天
+
+          **恢复后这个 issue 会自动关闭**（下次探活成功时）。
+          EOF
+          )"
+          fi
+
+          # 配了 Server酱 就额外推微信
+          if [ -n "$SCT" ]; then
+            curl -sk --max-time 15 "https://sctapi.ftqq.com/${SCT}.send" \
+              --data-urlencode "title=🔴 贴吧日报异常" \
+              --data-urlencode "desp=$REASON
+          详情见 ${{ github.server_url }}/${{ github.repository }}/issues" > /dev/null \
+              && echo "已推微信" || echo "微信推送失败（不影响 issue）"
+          fi
+
+      - name: 恢复时关掉告警
+        if: steps.probe.outputs.status == 'ok'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          for n in $(gh issue list --repo "$GITHUB_REPOSITORY" \
+                       --label alert --state open --json number --jq '.[].number'); do
+            echo "关闭 issue #$n"
+            gh issue close "$n" --repo "$GITHUB_REPOSITORY" \
+              --comment "✅ 已恢复（$(date -u '+%Y-%m-%d %H:%M UTC') 探活通过）"
+          done
+          echo "完成"
