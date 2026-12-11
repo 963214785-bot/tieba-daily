@@ -1,0 +1,78 @@
+# 贴吧日报 —— 部署编排
+#
+# 启动：   docker compose up -d
+# 看日志： docker compose logs -f
+# 改配置： 改 .env → docker compose up -d（会自动重建）
+# 停止：   docker compose down
+#
+# 这个文件里的 ${XXX:-默认值} 会自动从同目录的 .env 读取，
+# .env 不进 git（里面有密钥），仓库里只放 .env.example。
+
+services:
+  tieba-daily:
+    build: .
+    image: tieba-daily:latest
+    container_name: tieba-daily
+
+    # always：机器重启、docker 重启，容器自己起来
+    # 这是"部署好就能自己跑"的关键，不是 nice to have
+    restart: always
+
+    # 时区必须在容器里显式设，宿主设了不代表容器继承
+    environment:
+      TZ: Asia/Shanghai
+
+      # ---- 抓什么 ----
+      BARS: ${BARS:-大肥鱼,deepseek}
+      # 数据源配置（有这个文件就以它为准，否则退回 BARS）
+      SOURCES_FILE: /app/sources.json
+      TOP_N: ${TOP_N:-6}
+      OUT_DIR: /app/output
+
+      # ---- 什么时候跑 ----
+      RUN_AT: ${RUN_AT:-08:00}
+      RUN_ON_START: ${RUN_ON_START:-0}
+
+      # ---- 抓取重试 ----
+      RETRIES: ${RETRIES:-3}
+      BACKOFF: ${BACKOFF:-1.0}
+
+      # ---- 告警 ----
+      NOTIFY: ${NOTIFY:-none}
+      # Server酱（推微信，扫码即用）
+      SERVERCHAN_KEY: ${SERVERCHAN_KEY:-}
+      # 群机器人（企业微信/钉钉/飞书）
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      # 邮件
+      SMTP_HOST: ${SMTP_HOST:-smtp.qq.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_TO: ${SMTP_TO:-}
+      # ---- AI 摘要 ----
+      SUMMARY: ${SUMMARY:-auto}
+      SUMMARY_API_KEY: ${SUMMARY_API_KEY:-}
+      SUMMARY_API_URL: ${SUMMARY_API_URL:-https://api.deepseek.com/chat/completions}
+      SUMMARY_MODEL: ${SUMMARY_MODEL:-deepseek-chat}
+      SUMMARY_PER_SOURCE: ${SUMMARY_PER_SOURCE:-6}
+
+      ALERT_AFTER: ${ALERT_AFTER:-2}
+      STALE_HOURS: ${STALE_HOURS:-30}
+      ALERT_COOLDOWN: ${ALERT_COOLDOWN:-6}
+
+    # 数据卷：容器里 /app/output ↔ 宿主机上某个目录
+    # 写成 ./data 是相对路径（相对本 yml 所在目录），拷走整个项目目录数据也跟着走
+    volumes:
+      - ./data:/app/output
+      # 数据源清单：只读挂进去，改完 docker compose restart 就生效
+      - ./sources.json:/app/sources.json:ro
+
+    # 资源上限：这台机器只有 1.7G 内存，别让一个爬虫吃掉整台机
+    mem_limit: 256m
+
+    # 日志轮转：不设的话 docker logs 会无限涨，把 34G 磁盘吃满
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

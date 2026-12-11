@@ -1,0 +1,7 @@
+[
+  {"type": "tieba", "bar": "大肥鱼", "top": 6},
+  {"type": "tieba", "bar": "deepseek", "top": 6},
+
+  {"type": "rss", "name": "阮一峰周刊", "url": "https://www.ruanyifeng.com/blog/atom.xml", "top": 3},
+  {"type": "rss", "name": "InfoQ中文", "url": "https://www.infoq.cn/feed", "top": 3}
+]
