@@ -15,7 +15,7 @@ WORKDIR /app
 # 抓取、通知、调度全走标准库；只有导出 Excel 需要 openpyxl
 RUN pip install --no-cache-dir openpyxl
 
-COPY daily.py loop.py notify.py sources.py export.py summarize.py ./
+COPY daily.py loop.py notify.py sources.py export.py summarize.py db.py ./
 
 # 输出目录。compose 里会把它挂到宿主机上，容器重建数据也不丢
 RUN mkdir -p /app/output

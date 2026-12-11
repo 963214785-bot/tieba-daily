@@ -160,6 +160,16 @@ def run_once():
     except Exception as e:
         log(f"  [hist] 存历史失败（不影响日报）：{type(e).__name__}: {e}")
 
+    # 落库。帖子从这一刻开始有了身份，跨天才能算趋势。
+    # 跟其他附属功能一样的规矩：挂了不影响日报。
+    try:
+        import db
+        st = db.save_run(day, data_blocks, started_at=started)
+        log(f"  [db] run #{st['run_id']} · {st['sources']} 个源 · "
+            f"新增 {st['new']} 条 / 更新 {st['updated']} 条")
+    except Exception as e:
+        log(f"  [db] 落库失败（不影响日报）：{type(e).__name__}: {e}")
+
     # AI 摘要。失败返回空串，日报照出。
     ai_text = ""
     try:

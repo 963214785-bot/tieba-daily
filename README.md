@@ -70,6 +70,87 @@ data/history/*.json  每天的历史条目（给"和昨天比"用）
 加一种全新的源（比如某个 JSON API）：在 `sources.py` 里继承 `Source`、实现 `fetch()`
 返回 `Item` 列表、注册进 `REGISTRY`。
 
+## 数据层（SQLite）
+
+之前每天的数据只活在一个 txt 和一个 xlsx 里，看完就没了。
+
+问「这个话题是怎么火起来的」「哪个吧在涨」——**答不出来**，因为历史数据没有身份：
+同一个帖子在不同天是两条孤立记录。
+
+### 为什么是 SQLite 不是 Postgres
+
+```
+数据量：每天 40 条，一年 1.5 万条
+写入者：一个，每天一次
+宿主机：1.7G 内存，Postgres 要吃掉 150-250MB
+```
+
+**单机、单写、数据量小 → SQLite 是正确选择，不是妥协。**
+
+等要做多机 / 多人实时查询时再换，那时数据模型也不用改。
+
+### 表结构
+
+```sql
+source   数据源（name / kind）
+run      每次抓取（跑了几轮、几个源成功）
+item     条目 —— 核心表，按 (day, source_id, uid) 唯一
+```
+
+三个关键字段：
+
+| 字段 | 作用 |
+|---|---|
+| `uid` | 帖子身份。有 tid 用 tid（`u:11270391874`），没有就用标题 hash |
+| `first_seen` | 这个帖子在库里最早出现的日期 |
+| `last_seen` | 最近一次被看到 |
+
+**有了 uid，跨天的记录才能连成一条线。**
+
+### 幂等
+
+同一天重跑不会长出重复行 —— 热度会更新成最新值。
+（贴吧数据是活的，一天内回复数在涨，重跑就该反映最新。）
+
+实测：`重跑: 新增 0 条 / 更新 1 条`
+
+### 能回答什么问题
+
+```bash
+# 每天多少条、在不在涨
+python db.py stats --days 30
+
+# 一个帖子跨天的热度曲线
+python db.py trend --url https://tieba.baidu.com/p/11270391874
+
+# 近 7 天涨得最猛的（这才是落库之后才有的能力）
+python db.py rising --days 7
+
+# 标题里搜关键词
+python db.py search 大肥鱼
+
+# 临时分析，直接写 SQL
+python db.py sql "SELECT day, SUM(hot) FROM item GROUP BY day"
+```
+
+### 踩过的坑：涨幅不能取 MAX-MIN
+
+第一版用 `MAX(hot) - MIN(hot)` 当涨幅，结果「50 → 45」这种**降的也被算成涨了 5**。
+
+必须取**按天排序的首尾值**，不能用最大最小值 —— 那个分不清方向。
+
+### 落库不影响日报
+
+跟其他附属功能一个规矩：
+
+```
+[db] run #1 · 4 个源 · 新增 43 条 / 更新 0 条
+```
+
+落库挂了只写一行日志，日报、Excel、告警全部照常。
+
+自测：`python test_db.py`（造两天数据，验证幂等/趋势/涨榜/挂源不写库）
+
 ## 架构
 
 ```
@@ -81,12 +162,12 @@ data/history/*.json  每天的历史条目（给"和昨天比"用）
         └───────────────┬───────────────┘
                         │  统一成 Item
                    daily.py
-              ┌─────────┼─────────┐
-         history.json  报告文本   data_blocks
-              │         │         │
-        summarize.py    │      export.py
-        （对比昨天）     │      （openpyxl）
-              └─────────┼─────────┘
+         ┌──────────────┼──────────────┬──────────┐
+    history.json    data_blocks         │      db.py
+         │              │               │    （SQLite）
+  summarize.py      export.py           │       │
+  （对比昨天）      （openpyxl）          │   trend/rising
+         └──────────────┼───────────────┘
                         │
               txt / index.html / xlsx
                         │
