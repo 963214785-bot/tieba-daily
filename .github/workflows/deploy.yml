@@ -1,0 +1,68 @@
+name: deploy
+
+# 只在这些文件变了才部署 —— 改 README 不用重建容器
+on:
+  push:
+    branches: [main]
+    paths:
+      - "*.py"
+      - "Dockerfile"
+      - "docker-compose.yml"
+  workflow_dispatch:      # 也能在网页上手动点
+
+jobs:
+  # 先验，验过了才部署。避免把语法错的代码推上线。
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 语法检查（全部 .py）
+        run: |
+          python -m compileall -q . && echo "语法 OK"
+
+      - name: 装依赖（跑自测要用）
+        run: pip install --quiet openpyxl
+
+      - name: 数据库自测
+        run: python test_db.py
+
+  deploy:
+    needs: check            # 上面挂了就不部署
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 只传代码，不传 sources.json / .env ——
+      # 那两个是服务器上的真实配置，仓库里没有，也绝不能被覆盖
+      - name: 上传代码到服务器
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.ECS_HOST }}
+          username: ${{ secrets.ECS_USER }}
+          key: ${{ secrets.ECS_SSH_KEY }}
+          source: "daily.py,loop.py,notify.py,sources.py,export.py,summarize.py,db.py,Dockerfile,docker-compose.yml"
+          target: /srv/tieba-daily
+          overwrite: true
+
+      - name: 重建容器
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ECS_HOST }}
+          username: ${{ secrets.ECS_USER }}
+          key: ${{ secrets.ECS_SSH_KEY }}
+          script: |
+            set -e
+            cd /srv/tieba-daily
+            echo "--- 重建 ---"
+            docker compose up -d --build
+            echo "--- 等 20 秒 ---"
+            sleep 20
+            echo "--- 日志 ---"
+            docker compose logs --tail 20
+            echo "--- 健康检查 ---"
+            curl -sf -k https://127.0.0.1/daily/health.json > /dev/null && echo "健康页 OK" || echo "健康页异常（不影响部署）"
