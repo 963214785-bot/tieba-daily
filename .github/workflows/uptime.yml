@@ -24,9 +24,7 @@ permissions:
   issues: write                # 需要开/关 issue
 
 env:
-  # ⚠️ 故障演练中：临时指向一个不存在的路径，验证告警链路。
-  # 验证完改回 https://123.56.145.225/daily
-  SITE: https://123.56.145.225/daily-not-exist
+  SITE: https://123.56.145.225/daily
   # 数据超过这个小时数就算异常。日报每天跑一次，留足余量。
   STALE_HOURS: 30
 
